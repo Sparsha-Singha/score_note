@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:provider/provider.dart';
 
@@ -22,6 +23,7 @@ class ScoreScreen extends StatefulWidget {
 }
 
 class _ScoreScreenState extends State<ScoreScreen> {
+  late FocusNode _keyboardFocus;
   final List<List<int>> _rows = [];
   final SpeechService _speechService = SpeechService();
   final FlutterTts _tts = FlutterTts();
@@ -39,6 +41,10 @@ class _ScoreScreenState extends State<ScoreScreen> {
   void initState() {
     super.initState();
     _initializeSpeech();
+    _keyboardFocus = FocusNode();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _keyboardFocus.requestFocus();
+    });
   }
 
   Future<void> _initializeSpeech() async {
@@ -187,6 +193,12 @@ class _ScoreScreenState extends State<ScoreScreen> {
       _currentPlayerIndex = 0;
       _currentRoundScores = [];
     });
+  }
+
+  @override
+  void dispose() {
+    _keyboardFocus.dispose();
+    super.dispose();
   }
 
   Future<void> _promptCurrentPlayer() async {
@@ -391,14 +403,15 @@ class _ScoreScreenState extends State<ScoreScreen> {
       _currentRoundScores = [];
     });
 
-    // Speak a summary of the round: "The Score is, Rajesh 6, Dipu 9, Sanjoy 12"
+    // Speak a summary using the newly updated totals: "The new score is, Rajesh 12, Dipu 20"
     final parts = <String>[];
+    final finalTotals = _rows.isNotEmpty ? _rows.last : scores;
     for (var i = 0; i < widget.players.length; i++) {
       final name = widget.players[i];
-      final val = scores[i];
+      final val = finalTotals[i];
       parts.add('$name $val');
     }
-    final summary = 'The Score is, ${parts.join(', ')}.';
+    final summary = 'The new score is, ${parts.join(', ')}.';
     await _speak(summary);
   }
 
@@ -472,6 +485,32 @@ class _ScoreScreenState extends State<ScoreScreen> {
     });
   }
 
+  void _confirmTerminate() {
+    final ok = showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text("Terminate"),
+        content: const Text("Save this game and exit?"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("No"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text("Yes"),
+          ),
+        ],
+      ),
+    );
+
+    ok.then((value) {
+      if (value == true) {
+        _saveAndTerminate();
+      }
+    });
+  }
+
   String get _leader {
     if (_rows.isEmpty) return "No score yet";
 
@@ -490,8 +529,15 @@ class _ScoreScreenState extends State<ScoreScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    return RawKeyboardListener(
+      focusNode: _keyboardFocus,
+      onKey: (RawKeyEvent event) {
+        if (event is RawKeyDownEvent && event.logicalKey == LogicalKeyboardKey.space) {
+          _toggleListening();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
         title: const Text("Score"),
       ),
       body: Padding(
@@ -587,13 +633,14 @@ class _ScoreScreenState extends State<ScoreScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
                     textStyle: const TextStyle(fontSize: 16),
                   ),
-                  onPressed: _saveAndTerminate,
+                  onPressed: _confirmTerminate,
                   icon: const Icon(Icons.stop_circle, size: 20),
                   label: const Text("Terminate"),
                 ),
               ],
             ),
           ],
+        ),
         ),
       ),
     );
