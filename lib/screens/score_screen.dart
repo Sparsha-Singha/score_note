@@ -248,7 +248,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
     });
     if (!isFinal) return;
 
-    final score = _parseScoreFromText(recognizedWords);
+    final score = parseScoreFromSpeech(recognizedWords);
 
     await _speechService.stopListening();
     if (!mounted) return;
@@ -300,7 +300,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
       // Try to use the last recognized text (often available) before prompting again.
       final last = _lastRecognized.trim();
       if (last.isNotEmpty) {
-        final parsed = _parseScoreFromText(last);
+        final parsed = parseScoreFromSpeech(last);
         if (parsed != null) {
           _currentRoundScores[_currentPlayerIndex] = parsed;
 
@@ -337,18 +337,25 @@ class _ScoreScreenState extends State<ScoreScreen> {
     await _promptCurrentPlayer();
   }
 
-  int? _parseScoreFromText(String text) {
+  int? parseScoreFromSpeech(String text) {
+    if (text.trim().isEmpty) {
+      print('Recognized speech: "$text"');
+      print('Parsed score: INVALID');
+      return null;
+    }
+
     final normalized = text
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
         .trim();
 
-    final digits = RegExp(r'\d+').firstMatch(normalized);
-    if (digits != null) {
-      return int.tryParse(digits.group(0)!);
+    if (normalized.isEmpty) {
+      print('Recognized speech: "$text"');
+      print('Parsed score: INVALID');
+      return null;
     }
 
-    const wordNumbers = {
+    const wordNumbers = <String, int>{
       'zero': 0,
       'one': 1,
       'two': 2,
@@ -370,15 +377,53 @@ class _ScoreScreenState extends State<ScoreScreen> {
       'eighteen': 18,
       'nineteen': 19,
       'twenty': 20,
+      'thirty': 30,
+      'forty': 40,
+      'fifty': 50,
+      'sixty': 60,
+      'seventy': 70,
+      'eighty': 80,
+      'ninety': 90,
+      'hundred': 100,
+      'thousand': 1000,
     };
 
-    for (final token in normalized.split(RegExp(r'\s+')).reversed) {
+    final tokens = normalized.split(RegExp(r'\s+'));
+    final candidateScores = <int>{};
+
+    for (final token in tokens) {
+      if (token.isEmpty) continue;
+
       if (wordNumbers.containsKey(token)) {
-        return wordNumbers[token];
+        final val = wordNumbers[token]!;
+        final effectiveScore = val > 13 ? val % 10 : val;
+        candidateScores.add(effectiveScore);
+        continue;
+      }
+
+      final digitMatches = RegExp(r'\d+').allMatches(token);
+      for (final match in digitMatches) {
+        final val = int.tryParse(match.group(0)!);
+        if (val != null) {
+          final effectiveScore = val > 13 ? val % 10 : val;
+          candidateScores.add(effectiveScore);
+        }
       }
     }
 
-    return null;
+    int? resultScore;
+    if (candidateScores.length == 1) {
+      final score = candidateScores.first;
+      if (score >= 0 && score <= 13) {
+        resultScore = score;
+      }
+    }
+
+    final parsedDisplay = resultScore != null ? '$resultScore' : 'INVALID';
+    print('Recognized speech: "$text"');
+    print('Parsed score: $parsedDisplay');
+
+    return resultScore;
   }
 
   Future<void> _speak(String text) async {
