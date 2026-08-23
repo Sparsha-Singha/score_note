@@ -22,7 +22,7 @@ class ScoreScreen extends StatefulWidget {
   State<ScoreScreen> createState() => _ScoreScreenState();
 }
 
-class _ScoreScreenState extends State<ScoreScreen> {
+class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin {
   late FocusNode _keyboardFocus;
   final List<List<int>> _rows = [];
   final SpeechService _speechService = SpeechService();
@@ -36,6 +36,19 @@ class _ScoreScreenState extends State<ScoreScreen> {
   String _currentPrompt = '';
   List<int?> _currentRoundScores = [];
   String? _speechErrorMessage;
+
+  bool _isTypingMode = false;
+  bool _isAnimating = false;
+  String? _typingErrorText;
+  final TextEditingController _typingController = TextEditingController();
+  final FocusNode _typingFocusNode = FocusNode();
+  final GlobalKey _typingInputKey = GlobalKey();
+  final Map<String, GlobalKey> _cellKeys = {};
+
+  GlobalKey _getCellKey(int rowIndex, int playerIndex) {
+    final key = '$rowIndex-$playerIndex';
+    return _cellKeys.putIfAbsent(key, () => GlobalKey());
+  }
 
   @override
   void initState() {
@@ -188,6 +201,8 @@ class _ScoreScreenState extends State<ScoreScreen> {
     setState(() {
       _roundInProgress = false;
       _isListening = false;
+      _isTypingMode = false;
+      _typingErrorText = null;
       _currentPrompt = '';
       _lastRecognized = '';
       _currentPlayerIndex = 0;
@@ -198,6 +213,8 @@ class _ScoreScreenState extends State<ScoreScreen> {
   @override
   void dispose() {
     _keyboardFocus.dispose();
+    _typingController.dispose();
+    _typingFocusNode.dispose();
     super.dispose();
   }
 
@@ -428,7 +445,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
 
   Future<void> _speak(String text) async {
     try {
-      await _tts.speak(text);
+      await _tts.speak(text).timeout(const Duration(milliseconds: 100), onTimeout: () => null);
     } catch (_) {
       // Ignore TTS failures silently.
     }
@@ -556,6 +573,252 @@ class _ScoreScreenState extends State<ScoreScreen> {
     });
   }
 
+  Future<void> _handleTypingButtonPressed() async {
+    if (_isAnimating) return;
+    if (_isListening) {
+      await _speechService.stopListening();
+      setState(() {
+        _isListening = false;
+      });
+    }
+    if (!_isTypingMode) {
+      _startTypingRound();
+    } else {
+      _submitTypingScore();
+    }
+  }
+
+  void _startTypingRound() async {
+    _currentRoundScores = List<int?>.filled(widget.players.length, null);
+    _currentPlayerIndex = 0;
+    _roundInProgress = true;
+    _isTypingMode = true;
+    _typingErrorText = null;
+    _typingController.clear();
+    _lastRecognized = '';
+    _currentPrompt = '';
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _typingFocusNode.requestFocus();
+      }
+    });
+    await Future.delayed(const Duration(milliseconds: 10));
+    if (!mounted) return;
+    await _speak(widget.players[0]);
+  }
+
+  Future<void> _submitTypingScore() async {
+    if (_isAnimating || !_isTypingMode) return;
+    final rawText = _typingController.text.trim();
+    if (rawText.isEmpty) {
+      setState(() {
+        _typingErrorText = 'Please enter a score';
+      });
+      return;
+    }
+
+    final score = int.tryParse(rawText);
+    if (score == null) {
+      setState(() {
+        _typingErrorText = 'Please enter a valid number';
+      });
+      return;
+    }
+
+    _isAnimating = true;
+    setState(() {
+      _typingErrorText = null;
+    });
+
+    // Speak ONLY the entered score for confirmation
+    await _speak('$score');
+
+    // Determine animation start & end screen positions
+    Offset? startOffset;
+    final inputRenderBox = _typingInputKey.currentContext?.findRenderObject() as RenderBox?;
+    if (inputRenderBox != null) {
+      final pos = inputRenderBox.localToGlobal(Offset.zero);
+      startOffset = Offset(pos.dx + inputRenderBox.size.width / 2, pos.dy + inputRenderBox.size.height / 2);
+    }
+
+    Offset? endOffset;
+    final pendingRowIndex = _displayRows.length - 1;
+    final cellKey = _getCellKey(pendingRowIndex, _currentPlayerIndex);
+    final cellRenderBox = cellKey.currentContext?.findRenderObject() as RenderBox?;
+    if (cellRenderBox != null) {
+      final pos = cellRenderBox.localToGlobal(Offset.zero);
+      endOffset = Offset(pos.dx + cellRenderBox.size.width / 2, pos.dy + cellRenderBox.size.height / 2);
+    }
+
+    await _animateScore(score, startOffset, endOffset);
+
+    if (!mounted) return;
+
+    _currentRoundScores[_currentPlayerIndex] = score;
+    _typingController.clear();
+
+    _currentPlayerIndex++;
+    _isAnimating = false;
+
+    if (_currentPlayerIndex < widget.players.length) {
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _typingFocusNode.requestFocus();
+        }
+      });
+      await Future.delayed(const Duration(milliseconds: 10));
+      if (!mounted) return;
+      await _speak(widget.players[_currentPlayerIndex]);
+    } else {
+      final scores = _currentRoundScores.map((v) => v ?? 0).toList();
+      setState(() {
+        _isTypingMode = false;
+        _roundInProgress = false;
+        _currentRoundScores = [];
+        _currentPlayerIndex = 0;
+      });
+
+      _addRoundScores(scores);
+      if (!mounted) return;
+
+      await _announceTotalScores();
+    }
+  }
+
+  Future<void> _animateScore(int score, Offset? start, Offset? end) async {
+    if (start == null || end == null || !mounted) {
+      await Future.delayed(const Duration(milliseconds: 300));
+      return;
+    }
+
+    final overlay = Overlay.of(context);
+    late OverlayEntry entry;
+    final controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    );
+    final animation = CurvedAnimation(parent: controller, curve: Curves.easeInOut);
+
+    entry = OverlayEntry(
+      builder: (context) {
+        return AnimatedBuilder(
+          animation: animation,
+          builder: (context, child) {
+            final currentOffset = Offset.lerp(start, end, animation.value)!;
+            return Positioned(
+              left: currentOffset.dx - 20,
+              top: currentOffset.dy - 16,
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).primaryColor,
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Colors.black26,
+                        blurRadius: 8,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    '$score',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    overlay.insert(entry);
+    await controller.forward();
+    entry.remove();
+    controller.dispose();
+  }
+
+  Future<void> _announceTotalScores() async {
+    if (!mounted) return;
+    final totals = _currentTotals;
+    final parts = <String>[];
+    for (int i = 0; i < widget.players.length; i++) {
+      final name = widget.players[i];
+      final score = totals[i];
+      parts.add('$name $score');
+    }
+    final summary = 'The new score is, ${parts.join(', ')}.';
+    await _speak(summary);
+  }
+
+  Widget _buildTypingDialog() {
+    final currentPlayerName = widget.players[_currentPlayerIndex];
+    final promptText = 'The score of $currentPlayerName';
+
+    return Align(
+      alignment: Alignment.topRight,
+      child: Container(
+        width: 250,
+        margin: const EdgeInsets.only(bottom: 8),
+        child: Card(
+          elevation: 6,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: Theme.of(context).primaryColor.withOpacity(0.5),
+              width: 1.5,
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  promptText,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: _typingInputKey,
+                  controller: _typingController,
+                  focusNode: _typingFocusNode,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: 'Score',
+                    errorText: _typingErrorText,
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  ),
+                  onSubmitted: (_) {
+                    if (!_isAnimating) {
+                      _submitTypingScore();
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   String get _leader {
     if (_rows.isEmpty) return "No score yet";
 
@@ -577,8 +840,12 @@ class _ScoreScreenState extends State<ScoreScreen> {
     return RawKeyboardListener(
       focusNode: _keyboardFocus,
       onKey: (RawKeyEvent event) {
-        if (event is RawKeyDownEvent && event.logicalKey == LogicalKeyboardKey.space) {
-          _toggleListening();
+        if (event is RawKeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.space) {
+            _toggleListening();
+          } else if (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+            _handleTypingButtonPressed();
+          }
         }
       },
       child: Scaffold(
@@ -609,11 +876,14 @@ class _ScoreScreenState extends State<ScoreScreen> {
 
             const SizedBox(height: 24),
 
+            if (_isTypingMode) _buildTypingDialog(),
+
             Expanded(
               child: ScoreTable(
                 players: widget.players,
                 rows: _displayRows,
                 onScoreChanged: _updateScoreCell,
+                getCellKey: _getCellKey,
               ),
             ),
 
@@ -632,7 +902,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
                 style: const TextStyle(fontSize: 16),
               ),
             ],
-            if (_roundInProgress) ...[
+            if (_roundInProgress && !_isTypingMode) ...[
               const SizedBox(height: 10),
               Text(
                 'Entering score for: ${widget.players[_currentPlayerIndex]}',
@@ -654,6 +924,15 @@ class _ScoreScreenState extends State<ScoreScreen> {
                   onPressed: _toggleListening,
                   icon: Icon(_isListening ? Icons.stop : Icons.mic, size: 20),
                   label: Text(_isListening ? 'Stop' : 'Start'),
+                ),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+                    textStyle: const TextStyle(fontSize: 16),
+                  ),
+                  onPressed: _handleTypingButtonPressed,
+                  icon: const Icon(Icons.keyboard, size: 20),
+                  label: const Text("Typing"),
                 ),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
