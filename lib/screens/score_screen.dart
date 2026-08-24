@@ -473,7 +473,7 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
       final val = finalTotals[i];
       parts.add('$name $val');
     }
-    final summary = 'The new score is, ${parts.join(', ')}.';
+    final summary = 'The New Score is ${parts.join(', ')}.';
     await _speak(summary);
   }
 
@@ -605,7 +605,7 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
     });
     await Future.delayed(const Duration(milliseconds: 10));
     if (!mounted) return;
-    await _speak(widget.players[0]);
+    await _speak('Tell the score ${widget.players[0]}');
   }
 
   Future<void> _submitTypingScore() async {
@@ -756,7 +756,7 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
       final score = totals[i];
       parts.add('$name $score');
     }
-    final summary = 'The new score is, ${parts.join(', ')}.';
+    final summary = 'The New Score is ${parts.join(', ')}.';
     await _speak(summary);
   }
 
@@ -837,16 +837,21 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
 
   @override
   Widget build(BuildContext context) {
-    return RawKeyboardListener(
+    return Focus(
       focusNode: _keyboardFocus,
-      onKey: (RawKeyEvent event) {
-        if (event is RawKeyDownEvent) {
+      autofocus: true,
+      onKeyEvent: (FocusNode node, KeyEvent event) {
+        if (event is KeyDownEvent) {
           if (event.logicalKey == LogicalKeyboardKey.space) {
             _toggleListening();
-          } else if (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter) {
             _handleTypingButtonPressed();
+            return KeyEventResult.handled;
           }
         }
+        return KeyEventResult.ignored;
       },
       child: Scaffold(
         appBar: AppBar(
