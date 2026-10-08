@@ -78,4 +78,38 @@ void main() {
     // Clean up any remaining timers
     await tester.pump(const Duration(milliseconds: 500));
   });
+
+  testWidgets('Fun button saves its sentence when the editor is dismissed outside', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1024, 1280);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => GameController(),
+        child: MaterialApp(
+          home: ScoreScreen(players: const ['Raju', 'Rimu']),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final funButton = find.widgetWithText(FilledButton, 'Fun');
+    var gesture = await tester.startGesture(tester.getCenter(funButton));
+    await tester.pump(const Duration(seconds: 1));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Fun sentence'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'Hello from Fun.');
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Fun sentence'), findsNothing);
+
+    gesture = await tester.startGesture(tester.getCenter(funButton));
+    await tester.pump(const Duration(seconds: 1));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'Hello from Fun.');
+  });
 }

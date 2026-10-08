@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -27,6 +30,9 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
   final List<List<int>> _rows = [];
   final SpeechService _speechService = SpeechService();
   final FlutterTts _tts = FlutterTts();
+  final TextEditingController _funSentenceController = TextEditingController();
+  late final AnimationController _funBlinkController;
+  late final Animation<double> _funBlinkAnimation;
 
   bool _speechAvailable = false;
   bool _isListening = false;
@@ -36,6 +42,8 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
   String _currentPrompt = '';
   List<int?> _currentRoundScores = [];
   String? _speechErrorMessage;
+  String _funSentence = '';
+  bool _isFunSpeaking = false;
 
   bool _isTypingMode = false;
   bool _isAnimating = false;
@@ -54,6 +62,12 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
   void initState() {
     super.initState();
     _initializeSpeech();
+    _funBlinkController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 500),
+      value: 1,
+    );
+    _funBlinkAnimation = Tween<double>(begin: 0.25, end: 1).animate(_funBlinkController);
     _keyboardFocus = FocusNode();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _keyboardFocus.requestFocus();
@@ -212,10 +226,99 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
 
   @override
   void dispose() {
+    _funBlinkController.dispose();
+    if (_isFunSpeaking) {
+      unawaited(_tts.stop());
+    }
     _keyboardFocus.dispose();
+    _funSentenceController.dispose();
     _typingController.dispose();
     _typingFocusNode.dispose();
     super.dispose();
+  }
+
+  Future<void> _editFunSentence() async {
+    if (_isFunSpeaking) {
+      setState(() {
+        _isFunSpeaking = false;
+      });
+      _funBlinkController
+        ..stop()
+        ..value = 1;
+      await _tts.stop();
+      if (!mounted) return;
+    }
+
+    _funSentenceController.text = _funSentence;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Fun sentence'),
+        content: TextField(
+          controller: _funSentenceController,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 4,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            hintText: 'Enter a sentence',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => Navigator.of(dialogContext).pop(),
+        ),
+      ),
+    );
+    if (mounted) {
+      setState(() {
+        _funSentence = _funSentenceController.text.trim();
+      });
+    }
+  }
+
+  Future<void> _toggleFunSpeaking() async {
+    if (_isFunSpeaking) {
+      setState(() {
+        _isFunSpeaking = false;
+      });
+      _funBlinkController
+        ..stop()
+        ..value = 1;
+      await _tts.stop();
+      return;
+    }
+
+    if (_funSentence.trim().isEmpty) return;
+    setState(() {
+      _isFunSpeaking = true;
+    });
+    _funBlinkController.repeat(reverse: true);
+
+    try {
+      await _tts.awaitSpeakCompletion(true);
+    } catch (_) {
+      // Continue with the platform's default completion behavior.
+    }
+
+    while (_isFunSpeaking && mounted) {
+      final sentence = _funSentence.trim();
+      if (sentence.isEmpty) break;
+      try {
+        await _tts.setSpeechRate(0.4);
+        await _tts.speak(sentence);
+      } catch (_) {
+        // Keep the repeat control responsive if speech is unavailable.
+      } finally {
+        try {
+          await _tts.setSpeechRate(0.5);
+        } catch (_) {
+          // Keep the default rate restoration best-effort.
+        }
+      }
+      if (_isFunSpeaking && mounted) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+    }
   }
 
   Future<void> _promptCurrentPlayer() async {
@@ -451,6 +554,17 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
     }
   }
 
+  String _formatScoreSummary(List<int> totals) {
+    final playerIndices = List<int>.generate(widget.players.length, (index) => index);
+    playerIndices.sort((first, second) {
+      final scoreOrder = totals[first].compareTo(totals[second]);
+      return scoreOrder != 0 ? scoreOrder : first.compareTo(second);
+    });
+    return playerIndices
+        .map((index) => '${widget.players[index]} ${totals[index]}')
+        .join(', ');
+  }
+
   Future<void> _finalizeCurrentRound() async {
     final scores = _currentRoundScores.map((value) => value ?? 0).toList();
     _addRoundScores(scores);
@@ -465,15 +579,8 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
       _currentRoundScores = [];
     });
 
-    // Speak a summary using the newly updated totals: "The new score is, Rajesh 12, Dipu 20"
-    final parts = <String>[];
     final finalTotals = _rows.isNotEmpty ? _rows.last : scores;
-    for (var i = 0; i < widget.players.length; i++) {
-      final name = widget.players[i];
-      final val = finalTotals[i];
-      parts.add('$name $val');
-    }
-    final summary = 'The New Score is ${parts.join(', ')}.';
+    final summary = 'The New Score is ${_formatScoreSummary(finalTotals)}.';
     await _speak(summary);
   }
 
@@ -681,6 +788,10 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
       });
 
       _addRoundScores(scores);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+
+      await Future<void>.delayed(const Duration(seconds: 1));
       if (!mounted) return;
 
       await _announceTotalScores();
@@ -750,13 +861,7 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
   Future<void> _announceTotalScores() async {
     if (!mounted) return;
     final totals = _currentTotals;
-    final parts = <String>[];
-    for (int i = 0; i < widget.players.length; i++) {
-      final name = widget.players[i];
-      final score = totals[i];
-      parts.add('$name $score');
-    }
-    final summary = 'The New Score is ${parts.join(', ')}.';
+    final summary = 'The New Score is ${_formatScoreSummary(totals)}.';
     await _speak(summary);
   }
 
@@ -868,13 +973,19 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
                   color: Colors.amber,
                   size: 36,
                 ),
-                title: const Text(
-                  "Leading Player",
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  _leader,
-                  style: const TextStyle(fontSize: 18),
+                title: Text.rich(
+                  TextSpan(
+                    text: 'Leading Player - ',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.normal),
+                    children: [
+                      TextSpan(
+                        text: _leader,
+                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),
@@ -956,6 +1067,31 @@ class _ScoreScreenState extends State<ScoreScreen> with TickerProviderStateMixin
                   onPressed: _reset,
                   icon: const Icon(Icons.refresh, size: 20),
                   label: const Text("Reset"),
+                ),
+                RawGestureDetector(
+                  gestures: <Type, GestureRecognizerFactory>{
+                    LongPressGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+                      () => LongPressGestureRecognizer(duration: const Duration(seconds: 1)),
+                      (instance) => instance.onLongPress = _editFunSentence,
+                    ),
+                  },
+                  child: AnimatedBuilder(
+                    animation: _funBlinkController,
+                    builder: (context, child) => Opacity(
+                      opacity: _isFunSpeaking ? _funBlinkAnimation.value : 1,
+                      child: child,
+                    ),
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+                        textStyle: const TextStyle(fontSize: 16),
+                      ),
+                      onPressed: _toggleFunSpeaking,
+                      icon: Icon(_isFunSpeaking ? Icons.volume_off : Icons.record_voice_over, size: 20),
+                      label: const Text('Fun'),
+                    ),
+                  ),
                 ),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
